@@ -332,6 +332,17 @@ bool WorkerThreadPool::_try_promote_low_priority_task() {
 		low_priority_task_queue.remove(low_priority_task_queue.first());
 		task_queue.add_last(&low_prio_task->task_elem);
 		low_priority_threads_used++;
+		// At pre-exit, workers can go back to sleep without reporting idle
+		// while only deferred tasks remain. The last promotion normally
+		// needs no wakeup: the caller can run it. Wake the other workers
+		// too so they can recheck both queues before language teardown.
+		if (unlikely(runlevel == RUNLEVEL_PRE_EXIT_LANGUAGES && !low_priority_task_queue.first())) {
+			for (ThreadData &thread : threads) {
+				if (!thread.pre_exited_languages) {
+					thread.cond_var.notify_one();
+				}
+			}
+		}
 		return true;
 	} else {
 		return false;
