@@ -753,6 +753,17 @@ void OS::remove_script_loggers(const ScriptLanguage *p_script) {
 }
 
 #if defined(MACOS_ENABLED) && defined(RUSAGE_INFO_V6)
+// SDKs before macOS 27 do not name this field yet. The kernel reports it in
+// the second reserved slot of the same fixed-size struct.
+template <typename T>
+static auto get_page_wait_time_mach(const T &p_usage, int) -> decltype(p_usage.ri_page_wait_time_mach) {
+	return p_usage.ri_page_wait_time_mach;
+}
+template <typename T>
+static uint64_t get_page_wait_time_mach(const T &p_usage, long) {
+	return p_usage.ri_reserved[1];
+}
+
 // Opt-in diagnostics for the offscreen review binary. Sample only this
 // process. Keep host counters distinct from the game's own resource use.
 static Vector<int64_t> get_review_counters() {
@@ -767,7 +778,7 @@ static Vector<int64_t> get_review_counters() {
 	return {
 		int64_t(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) / 1000),
 		int64_t(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) / 1000),
-		int64_t(double(usage.ri_page_wait_time_mach) * scale.numer / scale.denom / 1000.0),
+		int64_t(double(get_page_wait_time_mach(usage, 0)) * scale.numer / scale.denom / 1000.0),
 		int64_t(usage.ri_pageins), int64_t(usage.ri_diskio_bytesread),
 		int64_t(usage.ri_phys_footprint), int64_t(usage.ri_resident_size),
 		int64_t(vm.swapins), int64_t(vm.swapouts), int64_t(vm.decompressions)
