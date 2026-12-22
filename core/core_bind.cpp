@@ -44,6 +44,15 @@
 #include "core/os/thread_safe.h"
 #include "core/variant/typed_array.h"
 
+#if defined(MACOS_ENABLED)
+#include <libproc.h>
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <sys/resource.h>
+#include <time.h>
+#include <unistd.h>
+#endif
+
 namespace CoreBind {
 
 ////// ResourceLoader //////
@@ -743,7 +752,33 @@ void OS::remove_script_loggers(const ScriptLanguage *p_script) {
 	}
 }
 
+#if defined(MACOS_ENABLED) && defined(RUSAGE_INFO_V6)
+// Opt-in diagnostics for the offscreen review binary. Sample only this
+// process. Keep host counters distinct from the game's own resource use.
+static Vector<int64_t> get_review_counters() {
+	struct rusage_info_v6 usage = {};
+	ERR_FAIL_COND_V(proc_pid_rusage(getpid(), RUSAGE_INFO_V6, reinterpret_cast<rusage_info_t *>(&usage)) != 0, Vector<int64_t>());
+	static const host_t host = mach_host_self();
+	vm_statistics64_data_t vm = {};
+	mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+	ERR_FAIL_COND_V(host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &count) != KERN_SUCCESS, Vector<int64_t>());
+	mach_timebase_info_data_t scale;
+	mach_timebase_info(&scale);
+	return {
+		int64_t(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) / 1000),
+		int64_t(clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) / 1000),
+		int64_t(double(usage.ri_page_wait_time_mach) * scale.numer / scale.denom / 1000.0),
+		int64_t(usage.ri_pageins), int64_t(usage.ri_diskio_bytesread),
+		int64_t(usage.ri_phys_footprint), int64_t(usage.ri_resident_size),
+		int64_t(vm.swapins), int64_t(vm.swapouts), int64_t(vm.decompressions)
+	};
+}
+#endif
+
 void OS::_bind_methods() {
+#if defined(MACOS_ENABLED) && defined(RUSAGE_INFO_V6)
+	ClassDB::bind_static_method("OS", D_METHOD("get_review_counters"), &get_review_counters);
+#endif
 	ClassDB::bind_method(D_METHOD("get_entropy", "size"), &OS::get_entropy);
 	ClassDB::bind_method(D_METHOD("get_system_ca_certificates"), &OS::get_system_ca_certificates);
 	ClassDB::bind_method(D_METHOD("get_connected_midi_inputs"), &OS::get_connected_midi_inputs);
