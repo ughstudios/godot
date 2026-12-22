@@ -37,6 +37,9 @@
 #include "servers/rendering/renderer_rd/forward_mobile/render_forward_mobile.h"
 
 void RendererCompositorRD::blit_render_targets_to_screen(DisplayServer::WindowID p_screen, const BlitToScreen *p_render_targets, int p_amount) {
+	if (DisplayServer::get_singleton()->is_rendering_offscreen()) {
+		return; // There is no screen to blit to.
+	}
 	Error err = RD::get_singleton()->screen_prepare_for_drawing(p_screen);
 	if (err != OK) {
 		// Window is minimized and does not have valid swapchain, skip drawing without printing errors.
@@ -122,6 +125,9 @@ void RendererCompositorRD::end_frame(bool p_present) {
 }
 
 void RendererCompositorRD::initialize() {
+	if (DisplayServer::get_singleton()->is_rendering_offscreen()) {
+		return; // The blit pipelines need a screen framebuffer format.
+	}
 	{
 		// Initialize blit
 		Vector<String> blit_modes;
@@ -174,6 +180,10 @@ void RendererCompositorRD::finalize() {
 	memdelete(texture_storage);
 	memdelete(utilities);
 
+	if (blit.shader_version.is_null()) {
+		return; // Offscreen, so the blit resources were never created.
+	}
+
 	//only need to erase these, the rest are erased by cascade
 	blit.shader.version_free(blit.shader_version);
 	RD::get_singleton()->free_rid(blit.index_buffer);
@@ -183,6 +193,10 @@ void RendererCompositorRD::finalize() {
 void RendererCompositorRD::set_boot_image_with_stretch(const Ref<Image> &p_image, const Color &p_color, RenderingServer::SplashStretchMode p_stretch_mode, bool p_use_filter) {
 	if (p_image.is_null() || p_image->is_empty()) {
 		return;
+	}
+
+	if (DisplayServer::get_singleton()->is_rendering_offscreen()) {
+		return; // There is no screen to show the boot image on.
 	}
 
 	Error err = RD::get_singleton()->screen_prepare_for_drawing(DisplayServer::MAIN_WINDOW_ID);

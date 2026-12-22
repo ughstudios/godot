@@ -522,6 +522,9 @@ public:
 
 	virtual bool can_any_window_draw() const = 0;
 
+	// True when viewports are rendered by a real device that has no window to present to.
+	virtual bool is_rendering_offscreen() const { return false; }
+
 	virtual void window_set_ime_active(const bool p_active, WindowID p_window = MAIN_WINDOW_ID);
 	virtual void window_set_ime_position(const Point2i &p_pos, WindowID p_window = MAIN_WINDOW_ID);
 

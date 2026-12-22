@@ -34,20 +34,82 @@
 
 #include "servers/rendering/dummy/rasterizer_dummy.h"
 
+// Offscreen rendering without a window has only been verified on macOS.
+#if defined(MACOS_ENABLED) && defined(RD_ENABLED)
+#define HEADLESS_OFFSCREEN_ENABLED
+#include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
+#include "servers/rendering/rendering_context_driver.h"
+#include "servers/rendering/rendering_device.h"
+#if defined(METAL_ENABLED)
+#include "drivers/metal/rendering_context_driver_metal.h"
+#endif
+#if defined(VULKAN_ENABLED)
+#include "drivers/vulkan/rendering_context_driver_vulkan.h"
+#endif
+#endif
+
 class DisplayServerHeadless : public DisplayServer {
 	GDSOFTCLASS(DisplayServerHeadless, DisplayServer);
 
 private:
 	friend class DisplayServer;
 
+#ifdef HEADLESS_OFFSCREEN_ENABLED
+	RenderingContextDriver *offscreen_context = nullptr;
+	RenderingDevice *offscreen_device = nullptr;
+
+	static RenderingContextDriver *_create_offscreen_context(const String &p_rendering_driver) {
+#if defined(METAL_ENABLED)
+		if (p_rendering_driver == "metal") {
+			return memnew(RenderingContextDriverMetal);
+		}
+#endif
+#if defined(VULKAN_ENABLED)
+		if (p_rendering_driver == "vulkan") {
+			return memnew(RenderingContextDriverVulkan);
+		}
+#endif
+		return nullptr;
+	}
+
+	Error _initialize_offscreen(RenderingContextDriver *p_context, const Size2i &p_size) {
+		offscreen_context = p_context;
+		offscreen_size = p_size;
+		Error err = offscreen_context->initialize();
+		ERR_FAIL_COND_V_MSG(err != OK, err, "Could not initialize the offscreen rendering context.");
+		offscreen_device = memnew(RenderingDevice);
+		err = offscreen_device->initialize(offscreen_context, INVALID_WINDOW_ID, true);
+		ERR_FAIL_COND_V_MSG(err != OK, err, "Could not initialize the offscreen rendering device.");
+		RendererCompositorRD::make_current();
+		return OK;
+	}
+#endif
+	Size2i offscreen_size;
+
 	static Vector<String> get_rendering_drivers_func() {
 		Vector<String> drivers;
+#ifdef HEADLESS_OFFSCREEN_ENABLED
+#if defined(METAL_ENABLED)
+		drivers.push_back("metal");
+#endif
+#if defined(VULKAN_ENABLED)
+		drivers.push_back("vulkan");
+#endif
+#endif
 		drivers.push_back("dummy");
 		return drivers;
 	}
 
 	static DisplayServer *create_func(const String &p_rendering_driver, DisplayServer::WindowMode p_mode, DisplayServer::VSyncMode p_vsync_mode, uint32_t p_flags, const Vector2i *p_position, const Vector2i &p_resolution, int p_screen, Context p_context, int64_t p_parent_window, Error &r_error) {
 		r_error = OK;
+#ifdef HEADLESS_OFFSCREEN_ENABLED
+		RenderingContextDriver *rendering_context = _create_offscreen_context(p_rendering_driver);
+		if (rendering_context) {
+			DisplayServerHeadless *ds = memnew(DisplayServerHeadless());
+			r_error = ds->_initialize_offscreen(rendering_context, p_resolution);
+			return ds;
+		}
+#endif
 		RasterizerDummy::make_current();
 		return memnew(DisplayServerHeadless());
 	}
@@ -75,7 +137,7 @@ public:
 	int get_screen_count() const override { return 0; }
 	int get_primary_screen() const override { return 0; }
 	Point2i screen_get_position(int p_screen = SCREEN_OF_MAIN_WINDOW) const override { return Point2i(); }
-	Size2i screen_get_size(int p_screen = SCREEN_OF_MAIN_WINDOW) const override { return Size2i(); }
+	Size2i screen_get_size(int p_screen = SCREEN_OF_MAIN_WINDOW) const override { return offscreen_size; }
 	Rect2i screen_get_usable_rect(int p_screen = SCREEN_OF_MAIN_WINDOW) const override { return Rect2i(); }
 	int screen_get_dpi(int p_screen = SCREEN_OF_MAIN_WINDOW) const override { return 96; /* 0 might cause issues */ }
 	float screen_get_scale(int p_screen = SCREEN_OF_MAIN_WINDOW) const override { return 1; }
@@ -125,9 +187,13 @@ public:
 	void window_set_min_size(const Size2i p_size, WindowID p_window = MAIN_WINDOW_ID) override {}
 	Size2i window_get_min_size(WindowID p_window = MAIN_WINDOW_ID) const override { return Size2i(); }
 
-	void window_set_size(const Size2i p_size, WindowID p_window = MAIN_WINDOW_ID) override {}
-	Size2i window_get_size(WindowID p_window = MAIN_WINDOW_ID) const override { return Size2i(); }
-	Size2i window_get_size_with_decorations(WindowID p_window = MAIN_WINDOW_ID) const override { return Size2i(); }
+	void window_set_size(const Size2i p_size, WindowID p_window = MAIN_WINDOW_ID) override {
+		if (is_rendering_offscreen()) {
+			offscreen_size = p_size;
+		}
+	}
+	Size2i window_get_size(WindowID p_window = MAIN_WINDOW_ID) const override { return offscreen_size; }
+	Size2i window_get_size_with_decorations(WindowID p_window = MAIN_WINDOW_ID) const override { return offscreen_size; }
 
 	void window_set_mode(WindowMode p_mode, WindowID p_window = MAIN_WINDOW_ID) override {}
 	WindowMode window_get_mode(WindowID p_window = MAIN_WINDOW_ID) const override { return WINDOW_MODE_MINIMIZED; }
@@ -144,9 +210,13 @@ public:
 	void window_move_to_foreground(WindowID p_window = MAIN_WINDOW_ID) override {}
 	bool window_is_focused(WindowID p_window = MAIN_WINDOW_ID) const override { return true; }
 
-	bool window_can_draw(WindowID p_window = MAIN_WINDOW_ID) const override { return false; }
+	bool window_can_draw(WindowID p_window = MAIN_WINDOW_ID) const override { return is_rendering_offscreen(); }
 
 	bool can_any_window_draw() const override { return false; }
+
+#ifdef HEADLESS_OFFSCREEN_ENABLED
+	bool is_rendering_offscreen() const override { return offscreen_device != nullptr; }
+#endif
 
 	void window_set_ime_active(const bool p_active, WindowID p_window = MAIN_WINDOW_ID) override {}
 	void window_set_ime_position(const Point2i &p_pos, WindowID p_window = MAIN_WINDOW_ID) override {}
@@ -203,6 +273,16 @@ public:
 	}
 
 	~DisplayServerHeadless() {
+#ifdef HEADLESS_OFFSCREEN_ENABLED
+		if (offscreen_device) {
+			memdelete(offscreen_device);
+			offscreen_device = nullptr;
+		}
+		if (offscreen_context) {
+			memdelete(offscreen_context);
+			offscreen_context = nullptr;
+		}
+#endif
 		if (native_menu) {
 			memdelete(native_menu);
 			native_menu = nullptr;

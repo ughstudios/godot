@@ -197,6 +197,7 @@ String display_driver = "";
 String tablet_driver = "";
 String text_driver = "";
 String rendering_driver = "";
+static bool rendering_driver_from_cmdline = false;
 String rendering_method = "";
 static int text_driver_idx = -1;
 static int audio_driver_idx = -1;
@@ -1280,6 +1281,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		} else if (arg == "--rendering-driver") {
 			if (N) {
 				rendering_driver = N->get();
+				rendering_driver_from_cmdline = true;
 				N = N->next();
 			} else {
 				OS::get_singleton()->print("Missing rendering driver argument, aborting.\n");
@@ -3232,10 +3234,16 @@ Error Main::setup2(bool p_show_boot_logo) {
 		}
 		DisplayServer::accessibility_set_mode(accessibility_mode);
 
+		// Headless runs only touch the GPU when a rendering driver is named on the command line.
+		// The project's own driver setting must not make imports or tests start rendering.
+		const bool headless_requested = display_driver == NULL_DISPLAY_DRIVER;
+		const String requested_rendering_driver = (headless_requested && !rendering_driver_from_cmdline) ? String("dummy") : rendering_driver;
+
 		// rendering_driver now held in static global String in main and initialized in setup()
 		Error err;
-		display_server = DisplayServer::create(display_driver_idx, rendering_driver, window_mode, window_vsync_mode, window_flags, window_position, window_size, init_screen, context, init_embed_parent_window_id, err);
-		if (err != OK || display_server == nullptr) {
+		display_server = DisplayServer::create(display_driver_idx, requested_rendering_driver, window_mode, window_vsync_mode, window_flags, window_position, window_size, init_screen, context, init_embed_parent_window_id, err);
+		// Never open a window as a fallback for an explicitly headless run.
+		if ((err != OK || display_server == nullptr) && !headless_requested) {
 			String last_name = DisplayServer::get_create_function_name(display_driver_idx);
 
 			// We can't use this display server, try other ones as fallback.
@@ -4955,7 +4963,10 @@ bool Main::iteration() {
 								 DisplayServer::get_singleton()->has_additional_outputs()) &&
 			RenderingServer::get_singleton()->is_render_loop_enabled();
 
-	if (wants_present || has_pending_resources_for_processing) {
+	// An offscreen headless display draws its viewports but never presents.
+	const bool draws_offscreen = DisplayServer::get_singleton()->is_rendering_offscreen() && RenderingServer::get_singleton()->is_render_loop_enabled();
+
+	if (wants_present || has_pending_resources_for_processing || draws_offscreen) {
 		wants_present |= force_redraw_requested;
 		if ((!force_redraw_requested) && OS::get_singleton()->is_in_low_processor_usage_mode()) {
 			if (RenderingServer::get_singleton()->has_changed()) {
