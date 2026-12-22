@@ -49,7 +49,6 @@ class RenderingShaderContainerFormatMetal;
 class RenderingContextDriverMetal;
 
 class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0)) RenderingDeviceDriverMetal : public RenderingDeviceDriver {
-	friend struct ShaderCacheEntry;
 	friend class MDCommandBuffer;
 
 	template <typename T>
@@ -93,14 +92,9 @@ class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0)) RenderingDeviceDriverMet
 
 	ShaderLoadStrategy _shader_load_strategy = ShaderLoadStrategy::DEFAULT;
 
-	/**
-	 * The shader cache is a map of hashes of the Metal source to shader cache entries.
-	 *
-	 * To prevent unbounded growth of the cache, cache entries are automatically freed when
-	 * there are no more references to the MDLibrary associated with the cache entry.
-	 */
-	HashMap<SHA256Digest, ShaderCacheEntry *> _shader_cache;
-	void shader_cache_free_entry(const SHA256Digest &key);
+	// The compiler may retain a library past driver shutdown. Zeroing weak
+	// values let it expire without calling back into this driver on release.
+	NSMapTable<NSData *, MDLibrary *> *_shader_cache = [NSMapTable strongToWeakObjectsMapTable];
 
 public:
 	Error initialize(uint32_t p_device_index, uint32_t p_frame_count) override final;
@@ -187,6 +181,7 @@ private:
 
 	struct FenceEvent : public Fence {
 		id<MTLSharedEvent> event;
+		id<MTLCommandBuffer> pending = nil;
 		uint64_t value;
 		FenceEvent(id<MTLSharedEvent> p_event) :
 				event(p_event),
@@ -194,6 +189,7 @@ private:
 
 		virtual void signal(id<MTLCommandBuffer> p_cb) override {
 			if (p_cb) {
+				pending = p_cb;
 				value++;
 				[p_cb encodeSignalEvent:event value:value];
 			}
@@ -205,10 +201,17 @@ private:
 			BOOL signaled = [event waitUntilSignaledValue:value timeoutMS:p_timeout_ms];
 			GODOT_CLANG_WARNING_POP
 			if (!signaled) {
-#ifdef DEBUG_ENABLED
-				ERR_PRINT("timeout waiting for fence");
-#endif
-				return ERR_TIMEOUT;
+				// RenderingDevice reuses frame and transfer storage immediately
+				// after this call. A missed deadline does not imply GPU completion.
+				id<MTLCommandBuffer> submitted = pending;
+				pending = nil;
+				ERR_FAIL_COND_V_MSG(!submitted, ERR_TIMEOUT, "Unsignaled Metal fence without a submission.");
+				WARN_PRINT_ONCE("Metal fence exceeded its deadline. Waiting for command buffer completion.");
+				[submitted waitUntilCompleted];
+				ERR_FAIL_COND_V_MSG(submitted.status != MTLCommandBufferStatusCompleted, FAILED,
+						"Metal command buffer failed: " + String::utf8(submitted.error.localizedDescription.UTF8String));
+			} else {
+				pending = nil;
 			}
 
 			return OK;

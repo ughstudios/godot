@@ -761,7 +761,13 @@ struct API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0)) UniformSet {
 	uint32_t buffer_size = 0;
 };
 
-struct ShaderCacheEntry;
+// The Metal completion block can outlive the driver. Keep only value metadata
+// and ARC-owned strings on MDLibrary, never a pointer back to the cache.
+struct ShaderCacheEntry {
+	NSString *name;
+	RD::ShaderStage stage;
+	uint32_t short_hash;
+};
 
 enum class ShaderLoadStrategy {
 	IMMEDIATE,
@@ -773,7 +779,7 @@ enum class ShaderLoadStrategy {
 
 /// A Metal shader library.
 @interface MDLibrary : NSObject {
-	ShaderCacheEntry *_entry;
+	ShaderCacheEntry _entry;
 	NSString *_original_source;
 };
 - (id<MTLLibrary>)library;
@@ -796,26 +802,6 @@ enum class ShaderLoadStrategy {
 #endif
 									data:(dispatch_data_t)data;
 @end
-
-/// A cache entry for a Metal shader library.
-struct ShaderCacheEntry {
-	RenderingDeviceDriverMetal &owner;
-	/// A hash of the Metal shader source code.
-	SHA256Digest key;
-	CharString name;
-	RD::ShaderStage stage = RD::SHADER_STAGE_VERTEX;
-	/// This reference must be weak, to ensure that when the last strong reference to the library
-	/// is released, the cache entry is freed.
-	MDLibrary *__weak library = nil;
-
-	/// Notify the cache that this entry is no longer needed.
-	void notify_free() const;
-
-	ShaderCacheEntry(RenderingDeviceDriverMetal &p_owner, SHA256Digest p_key) :
-			owner(p_owner), key(p_key) {
-	}
-	~ShaderCacheEntry() = default;
-};
 
 class API_AVAILABLE(macos(11.0), ios(14.0), tvos(14.0)) DynamicOffsetLayout {
 	struct Data {

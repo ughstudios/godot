@@ -1108,15 +1108,6 @@ void RenderingDeviceDriverMetal::framebuffer_free(FramebufferID p_framebuffer) {
 
 #pragma mark - Shader
 
-void RenderingDeviceDriverMetal::shader_cache_free_entry(const SHA256Digest &key) {
-	if (ShaderCacheEntry **pentry = _shader_cache.getptr(key); pentry != nullptr) {
-		ShaderCacheEntry *entry = *pentry;
-		_shader_cache.erase(key);
-		entry->library = nil;
-		memdelete(entry);
-	}
-}
-
 template <typename T, typename U>
 struct is_layout_compatible
 		: std::bool_constant<
@@ -1183,8 +1174,13 @@ RDD::ShaderID RenderingDeviceDriverMetal::shader_create_from_container(const Ref
 			is_compute = true;
 		}
 
-		if (ShaderCacheEntry **p = _shader_cache.getptr(shader_data.hash); p != nullptr) {
-			libraries[shader.shader_stage] = (*p)->library;
+		NSData *cache_key = [NSData dataWithBytes:shader_data.hash.data length:SHA256Digest::serialized_size()];
+		MDLibrary *library = nil;
+		@synchronized (_shader_cache) {
+			library = [_shader_cache objectForKey:cache_key];
+		}
+		if (library) {
+			libraries[shader.shader_stage] = library;
 			continue;
 		}
 
@@ -1196,21 +1192,17 @@ RDD::ShaderID RenderingDeviceDriverMetal::shader_create_from_container(const Ref
 			decompressed_code = shader.code_compressed_bytes;
 		}
 
-		ShaderCacheEntry *cd = memnew(ShaderCacheEntry(*this, shader_data.hash));
-		cd->name = shader_name;
-		cd->stage = shader.shader_stage;
-
+		ShaderCacheEntry entry{ [NSString stringWithUTF8String:shader_name.get_data()], shader.shader_stage, shader_data.hash.short_sha() };
 		NSString *source = [[NSString alloc] initWithBytes:(void *)decompressed_code.ptr()
 													length:shader_data.source_size
 												  encoding:NSUTF8StringEncoding];
 
-		MDLibrary *library = nil;
 		if (shader_data.library_size > 0) {
 			ERR_FAIL_COND_V_MSG(mtl_reflection_data.os_min_version > device_properties->os_version,
 					RDD::ShaderID(),
 					"Metal shader binary was generated for a newer target OS");
 			dispatch_data_t binary = dispatch_data_create(decompressed_code.ptr() + shader_data.source_size, shader_data.library_size, dispatch_get_main_queue(), DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-			library = [MDLibrary newLibraryWithCacheEntry:cd
+			library = [MDLibrary newLibraryWithCacheEntry:&entry
 												   device:device
 #if DEV_ENABLED
 												   source:source
@@ -1223,14 +1215,16 @@ RDD::ShaderID RenderingDeviceDriverMetal::shader_create_from_container(const Ref
 #else
 			options.fastMathEnabled = YES;
 #endif
-			library = [MDLibrary newLibraryWithCacheEntry:cd
+			library = [MDLibrary newLibraryWithCacheEntry:&entry
 												   device:device
 												   source:source
 												  options:options
 												 strategy:_shader_load_strategy];
 		}
 
-		_shader_cache[shader_data.hash] = cd;
+		@synchronized (_shader_cache) {
+			[_shader_cache setObject:library forKey:cache_key];
+		}
 		libraries[shader.shader_stage] = library;
 	}
 
@@ -2632,10 +2626,6 @@ RenderingDeviceDriverMetal::RenderingDeviceDriverMetal(RenderingContextDriverMet
 RenderingDeviceDriverMetal::~RenderingDeviceDriverMetal() {
 	for (MDCommandBuffer *cb : command_buffers) {
 		delete cb;
-	}
-
-	for (KeyValue<SHA256Digest, ShaderCacheEntry *> &kv : _shader_cache) {
-		memdelete(kv.value);
 	}
 
 	if (shader_container_format != nullptr) {

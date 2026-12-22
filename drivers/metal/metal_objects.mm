@@ -2277,10 +2277,6 @@ static const char *SHADER_STAGE_NAMES[] = {
 	"comp", // [RD::SHADER_STAGE_COMPUTE]
 };
 
-void ShaderCacheEntry::notify_free() const {
-	owner.shader_cache_free_entry(key);
-}
-
 @interface MDLibrary ()
 - (instancetype)initWithCacheEntry:(ShaderCacheEntry *)entry
 #ifdef DEV_ENABLED
@@ -2388,16 +2384,11 @@ void ShaderCacheEntry::notify_free() const {
 #endif
 {
 	self = [super init];
-	_entry = entry;
-	_entry->library = self;
+	_entry = *entry;
 #ifdef DEV_ENABLED
 	_original_source = source;
 #endif
 	return self;
-}
-
-- (void)dealloc {
-	_entry->notify_free();
 }
 
 @end
@@ -2419,7 +2410,7 @@ void ShaderCacheEntry::notify_free() const {
 	__block os_signpost_id_t compile_id = (os_signpost_id_t)(uintptr_t)self;
 	os_signpost_interval_begin(LOG_INTERVALS, compile_id, "shader_compile",
 			"shader_name=%{public}s stage=%{public}s hash=%X",
-			entry->name.get_data(), SHADER_STAGE_NAMES[entry->stage], entry->key.short_sha());
+			_entry.name.UTF8String, SHADER_STAGE_NAMES[_entry.stage], _entry.short_hash);
 
 	[device newLibraryWithSource:source
 						 options:options
@@ -2428,7 +2419,8 @@ void ShaderCacheEntry::notify_free() const {
 				   self->_library = library;
 				   self->_error = error;
 				   if (error) {
-					   ERR_PRINT(vformat(U"Error compiling shader %s: %s", entry->name.get_data(), error.localizedDescription.UTF8String));
+					   // Godot logging may already have shut down.
+					   NSLog(@"Error compiling shader %@: %@", self->_entry.name, error.localizedDescription);
 				   }
 
 				   {
@@ -2471,7 +2463,9 @@ void ShaderCacheEntry::notify_free() const {
 	];
 	_device = device;
 	_source = source;
-	_options = options;
+	// The driver reuses options across shader stages. A deferred vertex
+	// compile must keep its own preserveInvariance setting.
+	_options = [options copy];
 
 	return self;
 }
@@ -2492,7 +2486,7 @@ void ShaderCacheEntry::notify_free() const {
 	__block os_signpost_id_t compile_id = (os_signpost_id_t)(uintptr_t)self;
 	os_signpost_interval_begin(LOG_INTERVALS, compile_id, "shader_compile",
 			"shader_name=%{public}s stage=%{public}s hash=%X",
-			_entry->name.get_data(), SHADER_STAGE_NAMES[_entry->stage], _entry->key.short_sha());
+			_entry.name.UTF8String, SHADER_STAGE_NAMES[_entry.stage], _entry.short_hash);
 	NSError *error;
 	_library = [_device newLibraryWithSource:_source options:_options error:&error];
 	os_signpost_interval_end(LOG_INTERVALS, compile_id, "shader_compile");
